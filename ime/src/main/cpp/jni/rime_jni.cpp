@@ -177,8 +177,14 @@ Java_com_hexime_ime_engine_RimeNative_selectCandidate(JNIEnv*, jobject, jlong si
                                                       jint index) {
   RimeApi* rime = api();
   if (rime == nullptr || index < 0) return JNI_FALSE;
-  return rime->select_candidate(static_cast<RimeSessionId>(sid),
-                                static_cast<size_t>(index))
+  // index 是**当前页**里的第几个（候选栏点击、数字键选第 n 个都按页内下标）。
+  // 必须用 select_candidate_on_current_page，不能用 select_candidate：
+  // 后者收的是**全局**候选下标（MergedTranslation 里的绝对位置），把页内下标
+  // 直接传进去，第 2 页点第 1 个就会选中全局第 0 个 —— 表现正是
+  // 「翻页后点上屏的还是第一页的候选」。librime 内部按 schema 的 page_size
+  // 把页内下标换算成绝对下标（page_start = selected_index / page_size * page_size）。
+  return rime->select_candidate_on_current_page(
+             static_cast<RimeSessionId>(sid), static_cast<size_t>(index))
              ? JNI_TRUE
              : JNI_FALSE;
 }

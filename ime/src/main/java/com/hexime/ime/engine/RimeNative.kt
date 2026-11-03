@@ -27,6 +27,7 @@ object RimeNative {
 
     external fun processKey(sessionId: Long, keySym: Int, mask: Int): Boolean
 
+    /** 选中**当前页**第 index 个候选（0 起）。页内下标，原生侧会换算成全局下标。 */
     external fun selectCandidate(sessionId: Long, index: Int): Boolean
 
     external fun composition(sessionId: Long): String
