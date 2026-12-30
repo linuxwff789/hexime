@@ -1,8 +1,10 @@
 package com.hexime.ime
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -46,6 +48,10 @@ import com.hexime.ime.ui.HeximePalettes
 import com.hexime.ime.ui.KeyAction
 import com.hexime.ime.ui.KeyboardView
 import com.hexime.ime.ui.Palette
+import com.hexime.ime.voice.GoogleVoiceEngine
+import com.hexime.ime.voice.TinyAsrEngine
+import com.hexime.ime.voice.VoiceEngine
+import com.hexime.ime.voice.VoiceListener
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -69,6 +75,17 @@ class HeximeService : InputMethodService() {
 
     /** 顶栏常驻的「配色」按钮。 */
     private var paletteView: TextView? = null
+
+    /** 顶栏常驻的「语音」按钮。 */
+    private var voiceView: TextView? = null
+
+    private var tinyAsrEngine: TinyAsrEngine? = null
+    private var googleVoiceEngine: GoogleVoiceEngine? = null
+    private var voiceEngine: VoiceEngine? = null
+    private var voiceListening = false
+    private var voiceStopping = false
+    private var voiceInterim = ""
+    private var voiceSession = 0
 
     /** 顶栏容器（换配色时要改底色）。 */
     private var topBarView: View? = null
@@ -417,6 +434,7 @@ class HeximeService : InputMethodService() {
             isComposing = { composition.isNotEmpty() }
             half = 1
             backgroundAlphaPercent = if (floatingNow) HeximeSettings.floatAlphaPercent(context) else 100
+            onCursorMode = { active -> if (active) haptic() }
         }
         keyboardViewRight = kv
         applyStateTo(kv)
@@ -910,6 +928,17 @@ class HeximeService : InputMethodService() {
             setOnClickListener { showPalettePicker() }
         }
         paletteView = paletteBtn
+        // 常驻「语音」按钮：点一下开始听写，再点一下收尾上屏
+        val voiceBtn = TextView(this).apply {
+            text = "语音"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(palette.candidateText)
+            setPadding(dp(10), dp(1), dp(10), dp(1))
+            isClickable = true
+            setOnClickListener { toggleVoiceInput() }
+        }
+        voiceView = voiceBtn
+        updateVoiceButton()
         topBarView = topBar
         // 布局（用户要求）：中/英 + 编码 靠左 · 「方案名」（切方案快捷键）**正中间** · ＋词 + 配色 靠右。
         // 用 FrameLayout 才能真居中：LinearLayout 里居中会被左右两组的宽度带偏。
@@ -928,6 +957,7 @@ class HeximeService : InputMethodService() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        topRight.addView(voiceBtn)
         topRight.addView(addWord)
         topRight.addView(paletteBtn)
         topBar.addView(
@@ -969,6 +999,7 @@ class HeximeService : InputMethodService() {
             // 悬浮时键盘底色按「悬浮键盘透明度」调 alpha —— 色值仍是本配色的 keyboardBg，
             // 只是变半透明（所有配色一致；不是把底色去掉）
             backgroundAlphaPercent = if (floatingNow) HeximeSettings.floatAlphaPercent(context) else 100
+            onCursorMode = { active -> if (active) haptic() }
         }
         keyboardView = kv
         applyStateTo(kv)
@@ -1043,12 +1074,14 @@ class HeximeService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         inputShown = false
+        cancelVoice()
         hideOverlayKeyboard()
         super.onFinishInputView(finishingInput)
     }
 
     override fun onWindowHidden() {
         inputShown = false
+        cancelVoice()
         hideOverlayKeyboard()
         super.onWindowHidden()
     }
@@ -1062,6 +1095,11 @@ class HeximeService : InputMethodService() {
 
     override fun onDestroy() {
         hideOverlayKeyboard()
+        cancelVoice()
+        tinyAsrEngine?.destroy()
+        tinyAsrEngine = null
+        googleVoiceEngine?.destroy()
+        googleVoiceEngine = null
         addWordDialog?.dismiss()
         addWordDialog = null
         engine.shutdown()
@@ -1430,6 +1468,104 @@ class HeximeService : InputMethodService() {
             .onFailure { Log.w(TAG, "launchApp $pkg failed: ${it.message}") }
     }
 
+    // ---------------------------------------------------------------- 语音输入
+
+    private fun micGranted(): Boolean =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** 顶栏「语音」键：空闲→开始听写；收音中→收尾识别；识别中→取消。 */
+    private fun toggleVoiceInput() {
+        if (voiceListening) {
+            if (voiceStopping) {
+                cancelVoice()
+                flashStatus("已取消")
+            } else {
+                voiceStopping = true
+                updateVoiceButton()
+                voiceEngine?.stop()
+            }
+        } else {
+            startVoice()
+        }
+    }
+
+    private fun startVoice() {
+        if (!micGranted()) {
+            flashStatus("请先在设置页授予麦克风权限")
+            return
+        }
+        if (voiceListening) cancelVoice()
+        val id = HeximeSettings.voiceEngine(this)
+        val engine: VoiceEngine = if (id == "google") {
+            googleVoiceEngine ?: GoogleVoiceEngine(this).also { googleVoiceEngine = it }
+        } else {
+            tinyAsrEngine ?: TinyAsrEngine(this).also { tinyAsrEngine = it }
+        }
+        voiceEngine = engine
+        voiceListening = true
+        voiceStopping = false
+        voiceInterim = ""
+        voiceSession++
+        val session = voiceSession
+        updateVoiceButton()
+        engine.start(object : VoiceListener {
+            override fun onState(text: String) {
+                if (session != voiceSession) return
+                flashStatus(text)
+            }
+
+            override fun onPartial(text: String) {
+                if (session != voiceSession) return
+                voiceInterim = text
+                setCodeText(text)
+            }
+
+            override fun onResult(text: String) {
+                if (session != voiceSession) return
+                voiceInterim = ""
+                voiceListening = false
+                voiceStopping = false
+                voiceEngine = null
+                updateVoiceButton()
+                currentInputConnection?.commitText(text, 1)
+                refresh()
+            }
+
+            override fun onError(message: String) {
+                if (session != voiceSession) return
+                voiceInterim = ""
+                voiceListening = false
+                voiceStopping = false
+                voiceEngine = null
+                updateVoiceButton()
+                flashStatus(message)
+                refresh()
+            }
+        })
+    }
+
+    private fun cancelVoice() {
+        if (!voiceListening && voiceEngine == null && voiceInterim.isEmpty()) return
+        voiceSession++
+        voiceInterim = ""
+        voiceListening = false
+        voiceStopping = false
+        voiceEngine?.let { e -> runCatching { e.cancel() } }
+        voiceEngine = null
+        updateVoiceButton()
+    }
+
+    private fun updateVoiceButton() {
+        val v = voiceView ?: return
+        val palette = currentPalette()
+        v.text = when {
+            voiceStopping -> "识别中"
+            voiceListening -> "停"
+            else -> "语音"
+        }
+        v.setTextColor(if (voiceListening) palette.keyPressed else palette.candidateText)
+    }
+
     // ---------------------------------------------------------------- 配色
 
     private fun currentPalette(): Palette = HeximePalettes.byId(HeximeSettings.paletteId(this))
@@ -1443,6 +1579,7 @@ class HeximeService : InputMethodService() {
         codeView?.setTextColor(palette.statusText)
         addWordView?.setTextColor(palette.candidateText)
         paletteView?.setTextColor(palette.candidateText)
+        updateVoiceButton()
         statusView?.setTextColor(palette.candidateComment)
     }
 
@@ -1597,7 +1734,7 @@ class HeximeService : InputMethodService() {
         val snapshot = engine.snapshot()
         composition = snapshot.composition
         if (composition.isNotEmpty()) lastCode = composition
-        setCodeText(composition)
+        setCodeText(if (voiceInterim.isNotEmpty()) voiceInterim else composition)
         // 配色选择条打开时不要用候选把它盖掉
         if (candidateBar?.inPicker != true) {
             candidateBar?.setCandidates(snapshot.candidates)

@@ -1,7 +1,9 @@
 package com.hexime.ime
 
 import android.app.Activity
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -38,6 +40,7 @@ import com.hexime.ime.data.SyncPrefs
 import com.hexime.ime.engine.RimeEngine
 import com.hexime.ime.ui.Haptics
 import com.hexime.ime.ui.HeximePalettes
+import com.hexime.ime.voice.TinyAsrModel
 import java.util.concurrent.Executors
 
 /**
@@ -278,6 +281,78 @@ class MainActivity : Activity() {
                     settingsDirty = true
                 },
             )
+        })
+
+        // ---------------- 卡片：语音输入 ----------------
+        root.addView(card("语音输入") { box ->
+            box.addView(sectionLabel("识别引擎（下次按语音键生效）"))
+            val voiceEngines = listOf(
+                "tinyasr" to "tinyasr（本地离线，需下载模型）",
+                "google" to "Google 语音识别（系统服务）",
+            )
+            val voiceSpinner = Spinner(this).apply {
+                adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    voiceEngines.map { it.second },
+                )
+                setSelection(
+                    voiceEngines.indexOfFirst { it.first == HeximeSettings.voiceEngine(this@MainActivity) }
+                        .coerceAtLeast(0),
+                )
+                background = rounded(c.surfaceContainer, 12f, c.outline, 1)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                        HeximeSettings.setVoiceEngine(this@MainActivity, voiceEngines[position].first)
+                        settingsDirty = true
+                    }
+
+                    override fun onNothingSelected(parent: AdapterView<*>?) {}
+                }
+            }
+            box.addView(voiceSpinner)
+
+            box.addView(sectionLabel("tinyasr 中文模型（约 37 MB，存 App 私有目录）"))
+            val voiceStatus = TextView(this).apply {
+                textSize = 13f
+                setTextColor(c.onSurfaceVariant)
+                setPadding(0, 0, 0, dp(4))
+            }
+            fun refreshVoiceStatus() {
+                val mb = TinyAsrModel.installedBytes(this) / 1024 / 1024
+                voiceStatus.text = when {
+                    TinyAsrModel.isReady(this) -> "已就绪（${mb} MB）"
+                    mb > 0 -> "未完成（${mb} MB），请重新下载"
+                    else -> "未下载"
+                }
+            }
+            refreshVoiceStatus()
+            box.addView(voiceStatus)
+            box.addView(filledButton("下载 / 更新 tinyasr 中文模型") {
+                voiceStatus.text = "开始下载…"
+                io.execute {
+                    val res = runCatching {
+                        TinyAsrModel.download(this@MainActivity) { msg ->
+                            main.post { voiceStatus.text = msg }
+                        }
+                    }
+                    main.post {
+                        if (res.isFailure) {
+                            voiceStatus.text = "下载失败：${res.exceptionOrNull()?.message}"
+                        } else {
+                            refreshVoiceStatus()
+                        }
+                    }
+                }
+            })
+            box.addView(textButton("授予麦克风权限") {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
+                } else {
+                    voiceStatus.text = "麦克风权限已授予"
+                }
+            })
         })
 
         // ---------------- 卡片：同步 ----------------

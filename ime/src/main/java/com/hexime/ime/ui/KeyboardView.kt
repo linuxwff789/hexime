@@ -73,6 +73,9 @@ class KeyboardView(context: Context) : LinearLayout(context) {
 
     var onKey: ((KeyAction) -> Unit)? = null
 
+    /** 长按空格进入/退出「移动光标」模式（服务侧用来震一下/提示）。 */
+    var onCursorMode: ((Boolean) -> Unit)? = null
+
     /** 引擎是否正在组合：小鹤的 `.` 键在组合中 = 选第 2 候选。 */
     var isComposing: (() -> Boolean)? = null
 
@@ -184,6 +187,10 @@ class KeyboardView(context: Context) : LinearLayout(context) {
         var consumed = false
         var downX = 0f
         var downY = 0f
+        var lastX = 0f
+        /** 长按空格后进入的横向拖拽移动光标模式。 */
+        var cursorDragging = false
+        var cursorAnchorX = 0f
 
         val hasGesture: Boolean
             get() = long != null || up != null || down != null || left != null || right != null
@@ -261,7 +268,7 @@ class KeyboardView(context: Context) : LinearLayout(context) {
             key.view.background = if (isPlaceholder(key.k)) null else keyBackground(kind)
             key.labelView.setTextColor(keyTextColors(kind))
             // 小字/角标色是烤进 Spannable 的，所以要重新设一次文字
-            key.labelView.text = face(key.k.label, key.k.hint, key.k.style, shift, faceSymbol(kind))
+            key.labelView.text = face(faceLabel(key.k), key.k.hint, key.k.style, shift, faceSymbol(kind))
             key.cornerView?.setTextColor(faceSymbol(kind))
             // 图标是染色烘焙的（缓存按颜色分键），换配色要重新取
             if (key.k.icon.isNotEmpty()) {
@@ -304,7 +311,10 @@ class KeyboardView(context: Context) : LinearLayout(context) {
         shift = on
         keys.forEach { key ->
             val k = key.k
-            key.labelView.text = face(k.label, k.hint, k.style, shift, faceSymbol(key.kind))
+            key.labelView.text = face(
+                if (key.cursorDragging) "长按移动" else faceLabel(k),
+                k.hint, k.style, shift, faceSymbol(key.kind),
+            )
             key.click = toAction(k.click, shift)
             key.long = k.long?.let { toAction(it, shift) }
             key.composing = k.composing?.let { candToAction(it) }
@@ -337,10 +347,19 @@ class KeyboardView(context: Context) : LinearLayout(context) {
                 handleUp(ev.getPointerId(ev.actionIndex))
             }
             MotionEvent.ACTION_CANCEL -> {
+                val cursorKeys = ArrayList<KeyHolder>()
+                for (i in 0 until activePointers.size()) {
+                    val k = activePointers.valueAt(i)
+                    if (k.cursorDragging) cursorKeys.add(k)
+                }
                 activePointers.clear()
                 cancelAllLongPress()
-                keys.forEach { it.view.isPressed = false }
+                keys.forEach { it.view.isPressed = false; it.cursorDragging = false }
                 stopRepeat()
+                if (cursorKeys.isNotEmpty()) {
+                    cursorKeys.forEach { restoreLabel(it) }
+                    onCursorMode?.invoke(false)
+                }
             }
         }
         return true
@@ -353,6 +372,7 @@ class KeyboardView(context: Context) : LinearLayout(context) {
         key.consumed = false
         key.downX = x
         key.downY = y
+        key.lastX = x
         activePointers.put(pointerId, key)
         key.view.isPressed = true
         val action = resolveClick(key)
@@ -362,10 +382,10 @@ class KeyboardView(context: Context) : LinearLayout(context) {
             key.firedOnDown = true
             onKey?.invoke(action)
             startRepeat { resolveClick(key) }
-            if (key.long != null) scheduleLongPress(pointerId, key)
-        } else if (key.hasGesture) {
+            if (key.long != null || isSpaceKey(key)) scheduleLongPress(pointerId, key)
+        } else if (key.hasGesture || isSpaceKey(key)) {
             // 有长按/滑动的键：等松手（或长按计时到）再定
-            if (key.long != null) scheduleLongPress(pointerId, key)
+            if (key.long != null || isSpaceKey(key)) scheduleLongPress(pointerId, key)
         } else {
             key.firedOnDown = true
             if (action !is KeyAction.None) onKey?.invoke(action)
@@ -383,6 +403,19 @@ class KeyboardView(context: Context) : LinearLayout(context) {
 
     private fun handleMove(pointerId: Int, x: Float, y: Float) {
         val current = activePointers.get(pointerId) ?: return
+        current.lastX = x
+        if (current.cursorDragging) {
+            // 长按空格后的横向拖动：每滑过一小段就发一次 Left/Right，连续移动光标。
+            val step = CURSOR_STEP_DP * resources.displayMetrics.density
+            var dx = x - current.cursorAnchorX
+            while (abs(dx) >= step) {
+                val dir = if (dx > 0) 1 else -1
+                current.cursorAnchorX += dir * step
+                onKey?.invoke(KeyAction.Named(if (dir > 0) "Right" else "Left"))
+                dx = x - current.cursorAnchorX
+            }
+            return
+        }
         if (current.consumed || current.longFired) return
         val dx = x - current.downX
         val dy = y - current.downY
@@ -429,26 +462,56 @@ class KeyboardView(context: Context) : LinearLayout(context) {
         val key = activePointers.get(pointerId)
         cancelLongPress(pointerId)
         if (key != null) {
-            key.view.isPressed = false
-            if (!key.firedOnDown && !key.consumed && !key.longFired) {
-                val action = resolveClick(key)
-                if (action !is KeyAction.None) onKey?.invoke(action)
+            if (key.cursorDragging) {
+                // 松手 = 光标移动结束；不能再补发空格。
+                key.cursorDragging = false
+                key.view.isPressed = false
+                restoreLabel(key)
+                onCursorMode?.invoke(false)
+            } else {
+                key.view.isPressed = false
+                if (!key.firedOnDown && !key.consumed && !key.longFired) {
+                    val action = resolveClick(key)
+                    if (action !is KeyAction.None) onKey?.invoke(action)
+                }
             }
         }
         activePointers.remove(pointerId)
         if (activePointers.size() == 0) stopRepeat()
     }
 
+    private fun isSpaceKey(key: KeyHolder): Boolean {
+        val c = key.k.click
+        return c != null && c.kind == "key" && c.arg == "space"
+    }
+
     private fun scheduleLongPress(pointerId: Int, key: KeyHolder) {
-        val action = key.long ?: return
+        val action = key.long
+        val space = isSpaceKey(key)
+        if (action == null && !space) return
         val runnable = Runnable {
             longPressRunnables.remove(pointerId)
+            if (activePointers.get(pointerId) !== key) return@Runnable
             key.longFired = true
-            key.view.isPressed = false
-            onKey?.invoke(action)
+            if (space) {
+                // 长按空格 = 进入移动光标模式：原地等手指左右滑，不触发原 long（切中英）。
+                key.cursorDragging = true
+                key.cursorAnchorX = key.lastX
+                key.view.isPressed = false
+                key.labelView.text = "长按移动"
+                onCursorMode?.invoke(true)
+            } else {
+                key.view.isPressed = false
+                onKey?.invoke(action!!)
+            }
         }
         longPressRunnables.put(pointerId, runnable)
         handler.postDelayed(runnable, LONG_PRESS_MS)
+    }
+
+    /** 恢复空格键原本的键面字。 */
+    private fun restoreLabel(key: KeyHolder) {
+        key.labelView.text = face(faceLabel(key.k), key.k.hint, key.k.style, shift, faceSymbol(key.kind))
     }
 
     private fun cancelLongPress(pointerId: Int) {
@@ -607,7 +670,7 @@ class KeyboardView(context: Context) : LinearLayout(context) {
                         text = face("", k.hint, k.style, shift, faceSymbol(kind))
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     } else {
-                        text = face(k.label, k.hint, k.style, shift, faceSymbol(kind))
+                        text = face(faceLabel(k), k.hint, k.style, shift, faceSymbol(kind))
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, if (k.hint.isNotEmpty()) 15f else 19f)
                     }
                     setTextColor(keyTextColors(kind))
@@ -739,6 +802,24 @@ class KeyboardView(context: Context) : LinearLayout(context) {
         return d
     }
 
+    /** ascii 模式下的键面字：有 ascii 替身就用替身的字，中文标点映射成半角。 */
+    private fun faceLabel(k: KeyDef): String {
+        if (!asciiMode) return k.label
+        val alt = k.asciiAlt
+        if (alt != null && (alt.kind == "sym" || alt.kind == "text") && alt.arg.isNotEmpty()) {
+            return alt.arg
+        }
+        val core = k.label.trim()
+        if (core.isEmpty()) return k.label
+        val map = mapOf(
+            '，' to ',', '。' to '.', '？' to '?', '！' to '!', '：' to ':', '；' to ';',
+            '、' to '\\', '（' to '(', '）' to ')', '“' to '"', '”' to '"', '‘' to '\'', '’' to '\'',
+        )
+        // 只有整串都是可映射的中文标点时才替换，避免把颜文字/词组里的标点改坏。
+        if (core.any { it !in map }) return k.label
+        return k.label.replace(core, core.map { map[it]!! }.joinToString(""))
+    }
+
     /** 键面文字：主字 + 小号 hint（小鹤助记键盘的韵母/字根）。 */
     private fun face(
         label: String,
@@ -824,6 +905,8 @@ class KeyboardView(context: Context) : LinearLayout(context) {
 
         /** 判定滑动所需的最小位移（dp）。 */
         const val SWIPE_SLOP_DP = 16f
+        /** 长按空格后拖动移动光标：每滑多少 dp 发一次 Left/Right。 */
+        const val CURSOR_STEP_DP = 10f
 
         /** 键圆角（约 6dp）。 */
         const val KEY_RADIUS_DP = 6

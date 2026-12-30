@@ -37,6 +37,9 @@ jobs:
       - name: Prepare librime native sources
         run: bash scripts/prepare-native.sh ime/src/main/cpp
 
+      - name: Build tinyasr native library (arm64-v8a)
+        run: bash scripts/build-tinyasr.sh
+
       - name: Stage RIME data
         run: bash scripts/stage-rime-data.sh ime/src/main/assets/rime
 

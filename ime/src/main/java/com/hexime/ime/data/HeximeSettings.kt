@@ -13,6 +13,7 @@ object HeximeSettings {
     private const val KEY_PALETTE = "palette_id"
     private const val KEY_SCHEMA = "schema_id"
     private const val KEY_SHOW_CANDIDATE_COMMENT = "show_candidate_comment"
+    private const val KEY_VOICE_ENGINE = "voice_engine"
 
     /** 震动强度百分比 0..100，0 = 关闭。 */
     const val VIBRATION_DEFAULT = 30
@@ -113,5 +114,15 @@ object HeximeSettings {
 
     fun setShowCandidateComment(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_SHOW_CANDIDATE_COMMENT, value).apply()
+    }
+
+    /** 语音识别引擎："tinyasr"（本地离线，默认）或 "google"（系统语音识别）。 */
+    const val VOICE_ENGINE_DEFAULT = "tinyasr"
+
+    fun voiceEngine(context: Context): String =
+        prefs(context).getString(KEY_VOICE_ENGINE, VOICE_ENGINE_DEFAULT) ?: VOICE_ENGINE_DEFAULT
+
+    fun setVoiceEngine(context: Context, id: String) {
+        prefs(context).edit().putString(KEY_VOICE_ENGINE, id).apply()
     }
 }

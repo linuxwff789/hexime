@@ -4,8 +4,17 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 设置页里的 GitHub 同步（App 内直连 API） -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 语音输入：tinyasr 本地录音 / 系统语音识别 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 加词窗口：IME 里要弹可聚焦的窗口，只有 TYPE_APPLICATION_OVERLAY 能拿到焦点 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Android 11+ 包可见性：查找系统语音识别服务（Google 引擎） -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"

@@ -30,11 +30,14 @@ APK 见 [Releases](https://github.com/linuxwff789/hexime/releases)。
   **横屏悬浮是左右两块各自一个独立窗口，中间那条空档没有窗口覆盖，所以空档处的手势直接落到下面的 app**；
   竖屏悬浮是一整块。半透明度在设置里调（「悬浮键盘透明度」30~100%，默认 70%，底色仍是本配色的颜色、只调 alpha）。
   横屏键盘高度自动封顶屏高 35%。需要 `SYSTEM_ALERT_WINDOW`。
-- **顶栏**：中/英 + 编码（左）· 方案名（正中，点一下切方案）· ＋词 + 配色（右）；方案名/编码单行省略，任何屏宽都不被裁掉。
+- **顶栏**：中/英 + 编码（左）· 方案名（正中，点一下切方案）· 语音 + ＋词 + 配色（右）；方案名/编码单行省略，任何屏宽都不被裁掉。
+  中/英模式下主键盘标点键面跟着切换（中文 `，。` ↔ 英文 `,.`）。
 - **反查**：输入全码再打一个反引号（助记键盘上反引号 = 长按 z）。
   正常码表只收「全码首选」，一些字的全码是隐藏的（如 好=hcn、天=tma、人=rfp），平时打不出来，反查就是给它们用的。
   候选后面用小一号字跟着**编码**（`1 人 rfp`）—— 那是 librime 候选的 comment，反查时由反向索引回填；
   拼音方案下同一个位置显示拼音。要不要显示由 `HeximeSettings.showCandidateComment` 控制（默认开）。
+- **光标移动**：长按空格进入移动模式（键面显示「长按移动」），不松手左右滑即可连续移动光标；松手结束。
+- **语音输入**：顶栏「语音」键开始/收尾听写。引擎可在设置页切换：tinyasr（本地离线，模型约 37MB，需在设置页下载一次）或 Google 语音识别（系统服务）。需要麦克风权限。
 - **加词**：空格上滑，或选单「加词」。词条落 `custom_phrase.txt`（方案里的 `custom_phrase` 走 stabledb 直读），重启引擎即生效。
 - **配色**：12 套（孤寺 / 暮暮 / 暗堂等），选单或设置页里选，即时生效。
 - **方案**：openfly 小鹤音形 / rime_ice 雾凇拼音（含英文 melt_eng、部件拆字 radical_pinyin 两个依赖方案）。
@@ -60,7 +63,6 @@ lua5.4 tools/kbconvert.lua                                 # 改了键盘布局�
 
 | 功能 | 现状 |
 |---|---|
-| 语音输入 | 无（该键在转换时已按 `SKIP_ICON` 去掉，不留死键） |
 | 提示 / 注解 / 候选窗 开关 | 无实现，同样已从菜单2 去掉 |
 | `editor.lua` / `number_default.lua`（flex_box 布局） | 没转 |
 | web_search 脚本键 | 无 |
@@ -68,7 +70,7 @@ lua5.4 tools/kbconvert.lua                                 # 改了键盘布局�
 
 ## 目录
 
-- `ime/` — 正式 App（Kotlin + C++ JNI + assets）
+- `ime/` — 正式 App（Kotlin + C++ JNI + tinyasr 静态库 + assets）
 - `benchmark/` — 独立的 librime 性能基准 App（不影响正式 App）
 - `tools/` — `kbconvert.lua`（键盘 lua → JSON）、`gen_char_code.py`（小鹤码表）、`extract_palettes.py`（配色）、`hexime-backup.sh`（Termux 侧备份）
 - `scripts/` — 原生依赖组装、RIME 数据下载
