@@ -48,6 +48,7 @@ import com.hexime.ime.ui.HeximePalettes
 import com.hexime.ime.ui.KeyAction
 import com.hexime.ime.ui.KeyboardView
 import com.hexime.ime.ui.Palette
+import com.hexime.ime.ui.VoiceDialog
 import com.hexime.ime.voice.GoogleVoiceEngine
 import com.hexime.ime.voice.TinyAsrEngine
 import com.hexime.ime.voice.VoiceEngine
@@ -86,6 +87,10 @@ class HeximeService : InputMethodService() {
     private var voiceStopping = false
     private var voiceInterim = ""
     private var voiceSession = 0
+    /** 语音输入浮窗（顶栏「语音」键弹出）；null = 没开。 */
+    private var voiceDialog: VoiceDialog? = null
+    /** 发送语音文字：等焦点回到原输入框后再上屏。 */
+    private var pendingVoiceSend: String? = null
 
     /** 顶栏容器（换配色时要改底色）。 */
     private var topBarView: View? = null
@@ -1032,6 +1037,8 @@ class HeximeService : InputMethodService() {
         super.onStartInput(attribute, restarting)
         ensureSession()
         refresh()
+        // 语音窗口发送后：等焦点回到原输入框再提交文字
+        if (pendingVoiceSend != null) main.post { tryFlushPendingVoiceSend() }
     }
 
     /** 当前已应用的按键高度，用于设置变化时重建键盘。 */
@@ -1074,14 +1081,15 @@ class HeximeService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         inputShown = false
-        cancelVoice()
+        // 语音浮窗开着时键盘会被浮窗顶隐藏，别把听写也一起取消
+        if (voiceDialog == null) cancelVoice()
         hideOverlayKeyboard()
         super.onFinishInputView(finishingInput)
     }
 
     override fun onWindowHidden() {
         inputShown = false
-        cancelVoice()
+        if (voiceDialog == null) cancelVoice()
         hideOverlayKeyboard()
         super.onWindowHidden()
     }
@@ -1096,6 +1104,7 @@ class HeximeService : InputMethodService() {
     override fun onDestroy() {
         hideOverlayKeyboard()
         cancelVoice()
+        pendingVoiceSend = null
         tinyAsrEngine?.destroy()
         tinyAsrEngine = null
         googleVoiceEngine?.destroy()
@@ -1473,28 +1482,38 @@ class HeximeService : InputMethodService() {
     private fun micGranted(): Boolean =
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    /** 顶栏「语音」键：空闲→开始听写；收音中→收尾识别；识别中→取消。 */
+    /** 顶栏「语音」键：弹出语音窗口并开始听写。 */
     private fun toggleVoiceInput() {
-        if (voiceListening) {
-            if (voiceStopping) {
-                cancelVoice()
-                flashStatus("已取消")
-            } else {
-                voiceStopping = true
-                updateVoiceButton()
-                voiceEngine?.stop()
-            }
-        } else {
-            startVoice()
-        }
+        if (voiceDialog != null) return
+        startVoiceDialog()
     }
 
-    private fun startVoice() {
+    private fun startVoiceDialog() {
         if (!micGranted()) {
             flashStatus("请先在设置页授予麦克风权限")
             return
         }
-        if (voiceListening) cancelVoice()
+        val dlg = VoiceDialog(
+            context = this,
+            palette = currentPalette(),
+            onStop = { stopVoiceCapture() },
+            onSend = { text -> sendVoiceText(text) },
+            onCancel = {
+                voiceDialog = null
+                cancelVoice()
+            },
+        )
+        voiceDialog = dlg
+        val shown = runCatching { dlg.show() }.onFailure {
+            voiceDialog = null
+            flashStatus("语音窗口打不开：${it.message}（要「显示在其他应用上层」权限）")
+            Log.e(TAG, "showVoiceDialog failed", it)
+        }.isSuccess
+        if (!shown) return
+        startVoice(dlg)
+    }
+
+    private fun startVoice(dialog: VoiceDialog) {
         val id = HeximeSettings.voiceEngine(this)
         val engine: VoiceEngine = if (id == "google") {
             googleVoiceEngine ?: GoogleVoiceEngine(this).also { googleVoiceEngine = it }
@@ -1507,45 +1526,84 @@ class HeximeService : InputMethodService() {
         voiceInterim = ""
         voiceSession++
         val session = voiceSession
-        updateVoiceButton()
+        dialog.setListening()
         engine.start(object : VoiceListener {
             override fun onState(text: String) {
                 if (session != voiceSession) return
-                flashStatus(text)
+                dialog.setStatus(text)
+                if (text.contains("识别中")) dialog.setIdentifying()
             }
 
             override fun onPartial(text: String) {
                 if (session != voiceSession) return
                 voiceInterim = text
-                setCodeText(text)
+                dialog.setPartial(text)
             }
 
             override fun onResult(text: String) {
                 if (session != voiceSession) return
-                voiceInterim = ""
+                voiceInterim = text
                 voiceListening = false
                 voiceStopping = false
                 voiceEngine = null
-                updateVoiceButton()
-                currentInputConnection?.commitText(text, 1)
-                refresh()
+                dialog.setFinal(text)
             }
 
             override fun onError(message: String) {
                 if (session != voiceSession) return
-                voiceInterim = ""
                 voiceListening = false
                 voiceStopping = false
                 voiceEngine = null
-                updateVoiceButton()
-                flashStatus(message)
-                refresh()
+                dialog.setError(message)
             }
         })
     }
 
+    /** 语音窗口点「完成」：结束收音，等最终结果回填窗口（不直接上屏）。 */
+    private fun stopVoiceCapture() {
+        if (voiceStopping || !voiceListening) return
+        voiceStopping = true
+        voiceDialog?.setIdentifying()
+        voiceEngine?.stop()
+    }
+
+    /** 语音窗口点「发送」：关窗，等焦点回到原输入框后提交修改后的文字。 */
+    private fun sendVoiceText(text: String) {
+        val out = text.trim()
+        if (out.isEmpty()) return
+        val d = voiceDialog
+        voiceDialog = null
+        voiceSession++
+        voiceListening = false
+        voiceStopping = false
+        voiceInterim = ""
+        voiceEngine?.let { e -> runCatching { e.cancel() } }
+        voiceEngine = null
+        updateVoiceButton()
+        pendingVoiceSend = out
+        d?.dismissSilently()
+        // 正常情况下 onStartInput 会先触发提交；这里再兜底重试
+        main.postDelayed({ tryFlushPendingVoiceSend() }, 600)
+    }
+
+    private fun tryFlushPendingVoiceSend(): Boolean {
+        val text = pendingVoiceSend ?: return true
+        val ic = currentInputConnection
+        val ok = ic != null && runCatching { ic.commitText(text, 1) }.getOrDefault(false)
+        if (ok) {
+            pendingVoiceSend = null
+            refresh()
+        }
+        return ok
+    }
+
     private fun cancelVoice() {
-        if (!voiceListening && voiceEngine == null && voiceInterim.isEmpty()) return
+        voiceDialog?.dismissSilently()
+        voiceDialog = null
+        if (!voiceListening && voiceEngine == null && voiceInterim.isEmpty()) {
+            updateVoiceButton()
+            return
+        }
         voiceSession++
         voiceInterim = ""
         voiceListening = false
@@ -1558,12 +1616,8 @@ class HeximeService : InputMethodService() {
     private fun updateVoiceButton() {
         val v = voiceView ?: return
         val palette = currentPalette()
-        v.text = when {
-            voiceStopping -> "识别中"
-            voiceListening -> "停"
-            else -> "语音"
-        }
-        v.setTextColor(if (voiceListening) palette.keyPressed else palette.candidateText)
+        v.text = "语音"
+        v.setTextColor(palette.candidateText)
     }
 
     // ---------------------------------------------------------------- 配色
@@ -1734,7 +1788,7 @@ class HeximeService : InputMethodService() {
         val snapshot = engine.snapshot()
         composition = snapshot.composition
         if (composition.isNotEmpty()) lastCode = composition
-        setCodeText(if (voiceInterim.isNotEmpty()) voiceInterim else composition)
+        setCodeText(composition)
         // 配色选择条打开时不要用候选把它盖掉
         if (candidateBar?.inPicker != true) {
             candidateBar?.setCandidates(snapshot.candidates)
