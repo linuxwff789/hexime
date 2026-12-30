@@ -14,6 +14,7 @@ object HeximeSettings {
     private const val KEY_SCHEMA = "schema_id"
     private const val KEY_SHOW_CANDIDATE_COMMENT = "show_candidate_comment"
     private const val KEY_VOICE_ENGINE = "voice_engine"
+    private const val KEY_VOICE_MODEL_RELEASE_SEC = "voice_model_release_sec"
 
     /** 震动强度百分比 0..100，0 = 关闭。 */
     const val VIBRATION_DEFAULT = 30
@@ -124,5 +125,19 @@ object HeximeSettings {
 
     fun setVoiceEngine(context: Context, id: String) {
         prefs(context).edit().putString(KEY_VOICE_ENGINE, id).apply()
+    }
+
+    /** tinyasr 模型空闲多少秒后释放（0 = 不自动释放，一直常驻）。 */
+    const val VOICE_MODEL_RELEASE_DEFAULT = 60
+    const val VOICE_MODEL_RELEASE_MAX = 3600
+
+    fun voiceModelReleaseSeconds(context: Context): Int =
+        prefs(context).getInt(KEY_VOICE_MODEL_RELEASE_SEC, VOICE_MODEL_RELEASE_DEFAULT)
+            .coerceIn(0, VOICE_MODEL_RELEASE_MAX)
+
+    fun setVoiceModelReleaseSeconds(context: Context, value: Int) {
+        prefs(context).edit()
+            .putInt(KEY_VOICE_MODEL_RELEASE_SEC, value.coerceIn(0, VOICE_MODEL_RELEASE_MAX))
+            .apply()
     }
 }

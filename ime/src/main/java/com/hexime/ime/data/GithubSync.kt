@@ -296,6 +296,7 @@ object GithubSync {
         int("vibration_percent")?.let { HeximeSettings.setVibrationPercent(context, it) }
         bool("show_latency")?.let { HeximeSettings.setShowLatency(context, it) }
         str("voice_engine")?.let { HeximeSettings.setVoiceEngine(context, it) }
+        int("voice_model_release_sec")?.let { HeximeSettings.setVoiceModelReleaseSeconds(context, it) }
     }
 
     private fun request(method: String, url: String, token: String, body: String?): Pair<Int, String> {

@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import com.hexime.ime.data.HeximeSettings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,10 +33,21 @@ class TinyAsrEngine(private val context: Context) : VoiceEngine {
     private var releaseRequested = false
 
     private var worker: Thread? = null
+    /** 空闲自动释放模型：待执行的定时任务（主线程访问）。 */
+    private var idleTask: Runnable? = null
+    @Volatile
+    private var lastUsedAt = 0L
+
+    init {
+        current = this
+    }
 
     override fun start(listener: VoiceListener) {
-        if (active) return
-        active = true
+        synchronized(modelLock) {
+            if (active) return
+            active = true
+        }
+        cancelIdleRelease()
         stopRequested = false
         cancelRequested = false
         releaseRequested = false
@@ -54,7 +66,64 @@ class TinyAsrEngine(private val context: Context) : VoiceEngine {
     override fun destroy() {
         cancel()
         releaseRequested = true
+        cancelIdleRelease()
         if (!active) freeModels()
+        if (current === this) current = null
+    }
+
+    /** 立即释放模型内存（识别中则标记为结束后释放）；返回 true = 已释放/无模型。 */
+    fun releaseModelIfIdle(): Boolean {
+        synchronized(modelLock) {
+            if (active) {
+                releaseRequested = true
+                return false
+            }
+            freeModelsLocked()
+        }
+        cancelIdleRelease()
+        return true
+    }
+
+    private fun cancelIdleRelease() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            idleTask?.let { main.removeCallbacks(it) }
+            idleTask = null
+        } else {
+            main.post {
+                idleTask?.let { main.removeCallbacks(it) }
+                idleTask = null
+            }
+        }
+    }
+
+    /** 一次识别结束/设置改时长后，按「空闲 N 秒」重排释放定时器。 */
+    private fun scheduleIdleRelease() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scheduleIdleReleaseOnMain()
+        } else {
+            main.post { scheduleIdleReleaseOnMain() }
+        }
+    }
+
+    private fun scheduleIdleReleaseOnMain() {
+        idleTask?.let { main.removeCallbacks(it) }
+        idleTask = null
+        if (active || models == 0L) return
+        val sec = HeximeSettings.voiceModelReleaseSeconds(context)
+        if (sec <= 0) return
+        val remain = lastUsedAt + sec * 1000L - System.currentTimeMillis()
+        if (remain <= 0L) {
+            synchronized(modelLock) { if (!active) freeModelsLocked() }
+            return
+        }
+        val task = Runnable {
+            idleTask = null
+            if (!active) {
+                synchronized(modelLock) { if (!active) freeModelsLocked() }
+            }
+        }
+        idleTask = task
+        main.postDelayed(task, remain)
     }
 
     private fun ensureModels(): Long {
@@ -72,13 +141,15 @@ class TinyAsrEngine(private val context: Context) : VoiceEngine {
         }
     }
 
-    private fun freeModels() {
-        synchronized(modelLock) {
-            if (models != 0L) {
-                runCatching { TinyAsrNative.modelsFree(models) }
-                models = 0L
-            }
+    private fun freeModelsLocked() {
+        if (models != 0L) {
+            runCatching { TinyAsrNative.modelsFree(models) }
+            models = 0L
         }
+    }
+
+    private fun freeModels() {
+        synchronized(modelLock) { freeModelsLocked() }
     }
 
     @SuppressLint("MissingPermission")
@@ -166,7 +237,13 @@ class TinyAsrEngine(private val context: Context) : VoiceEngine {
             runCatching { rec?.release() }
             if (sess != 0L) runCatching { TinyAsrNative.sessionFree(sess) }
             active = false
-            if (releaseRequested) freeModels()
+            if (releaseRequested) {
+                releaseRequested = false
+                freeModels()
+            } else {
+                lastUsedAt = System.currentTimeMillis()
+                scheduleIdleRelease()
+            }
         }
     }
 
@@ -239,5 +316,19 @@ class TinyAsrEngine(private val context: Context) : VoiceEngine {
     private fun postError(l: VoiceListener, s: String) {
         if (cancelRequested) return
         main.post { if (!cancelRequested) l.onError(s) }
+    }
+
+    companion object {
+        @Volatile
+        private var current: TinyAsrEngine? = null
+
+        /** 设置页「立即释放模型」：true = 已释放，false = 正在识别（结束后释放）。 */
+        fun releaseModelsNow(): Boolean = current?.releaseModelIfIdle() ?: true
+
+        /** 设置页改了空闲释放秒数后，按新时长重排定时器。 */
+        fun rescheduleRelease() {
+            val e = current ?: return
+            e.main.post { e.scheduleIdleReleaseOnMain() }
+        }
     }
 }

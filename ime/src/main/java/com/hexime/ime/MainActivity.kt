@@ -40,6 +40,7 @@ import com.hexime.ime.data.SyncPrefs
 import com.hexime.ime.engine.RimeEngine
 import com.hexime.ime.ui.Haptics
 import com.hexime.ime.ui.HeximePalettes
+import com.hexime.ime.voice.TinyAsrEngine
 import com.hexime.ime.voice.TinyAsrModel
 import java.util.concurrent.Executors
 
@@ -346,6 +347,61 @@ class MainActivity : Activity() {
                     }
                 }
             })
+            box.addView(sectionLabel("tinyasr 模型空闲释放（秒，0 = 不自动释放）"))
+            val releaseRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val releaseEdit = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                filters = arrayOf(android.text.InputFilter.LengthFilter(4))
+                setText(HeximeSettings.voiceModelReleaseSeconds(this@MainActivity).toString())
+                textSize = 15f
+                setTextColor(c.onSurface)
+                setHintTextColor(c.onSurfaceVariant)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = rounded(c.surfaceContainer, 12f, c.outline, 1)
+                layoutParams = LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT)
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                        val n = s?.toString()?.toIntOrNull() ?: return
+                        val clamped = n.coerceIn(0, HeximeSettings.VOICE_MODEL_RELEASE_MAX)
+                        HeximeSettings.setVoiceModelReleaseSeconds(this@MainActivity, clamped)
+                        TinyAsrEngine.rescheduleRelease()
+                        settingsDirty = true
+                    }
+                    override fun afterTextChanged(s: android.text.Editable?) {}
+                })
+            }
+            releaseRow.addView(releaseEdit)
+            releaseRow.addView(TextView(this).apply {
+                text = " 秒后释放（0 = 不自动释放）"
+                textSize = 13f
+                setTextColor(c.onSurfaceVariant)
+                setPadding(dp(8), 0, 0, 0)
+            })
+            box.addView(releaseRow)
+            val releaseNote = TextView(this).apply {
+                textSize = 12f
+                setTextColor(c.onSurfaceVariant)
+                setPadding(0, dp(4), 0, 0)
+            }
+            box.addView(textButton("立即释放模型（回收内存）") {
+                releaseNote.text = "处理中…"
+                io.execute {
+                    val ok = TinyAsrEngine.releaseModelsNow()
+                    main.post {
+                        releaseNote.text = if (ok) {
+                            "已释放模型内存（模型文件保留，下次听写会重新加载）"
+                        } else {
+                            "正在听写中，结束后自动释放"
+                        }
+                    }
+                }
+            })
+            box.addView(releaseNote)
+
             box.addView(textButton("授予麦克风权限") {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
