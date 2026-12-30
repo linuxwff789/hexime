@@ -144,8 +144,7 @@ class TinyAsrEngine(private val context: Context) : VoiceEngine {
                 if (json.isNotEmpty()) {
                     val p = parseEvents(json, committed)
                     if (p.interim.isNotEmpty() && !cancelRequested) postPartial(listener, p.interim)
-                    // 检测到明显句末停顿就自动收尾（也可以在录音中手动点停）
-                    if (p.eouHigh && committed.isNotEmpty()) stopRequested = true
+                    // 不因句末停顿自动收尾：长段听写由用户点「完成」结束（原来 p>0.8 一停顿就停，长句被截断）
                 }
             }
             runCatching { ar.stop() }

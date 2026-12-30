@@ -49,7 +49,12 @@ class VoiceDialog(
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
-            setBackgroundColor(palette.candidateBg)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(palette.candidateBg)
+                cornerRadius = dp(18).toFloat()
+            }
+            clipToOutline = true
             // 自己拿焦点：弹窗刚出现时不主动弹输入法，点文字（EditText）才弹
             isFocusable = true
             isFocusableInTouchMode = true
@@ -131,8 +136,8 @@ class VoiceDialog(
             setBackgroundDrawable(ColorDrawable(0x00000000))
             val lp = attributes
             lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            lp.gravity = Gravity.TOP
-            lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            lp.gravity = Gravity.CENTER
+            lp.width = (context.resources.displayMetrics.widthPixels * 0.92f).toInt()
             lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
             // 初始不自动弹输入法：先让 root 拿焦点，点 EditText 才弹
             setSoftInputMode(
